@@ -1085,7 +1085,9 @@ html, body {
       <div class="tf"><div><div class="tfn">Repas</div><div class="tfd">Par jour de garde</div></div><div class="tfw"><input id="r-repas" type="number" step="0.01" min="0" oninput="saveReg()"><span class="tfu">€/j</span></div></div>
       <div class="tf"><div><div class="tfn">Goûters</div><div class="tfd">Par jour de garde</div></div><div class="tfw"><input id="r-gouters" type="number" step="0.01" min="0" oninput="saveReg()"><span class="tfu">€/j</span></div></div>
       <div class="tf"><div><div class="tfn">Entretien</div><div class="tfd">Par jour de garde</div></div><div class="tfw"><input id="r-entretien" type="number" step="0.01" min="0" oninput="saveReg()"><span class="tfu">€/j</span></div></div>
-      <div class="tf"><div><div class="tfn">SMIC horaire</div><div class="tfd">2025</div></div><div class="tfw"><input id="r-smic" type="number" step="0.01" min="0" oninput="saveReg()"><span class="tfu">€/h</span></div></div>
+      <div class="tf"><div><div class="tfn">SMIC horaire</div><div class="tfd" id="r-smic-info">Appliqué automatiquement selon la date de garde</div></div></div>
+      <div class="tf"><div><div class="tfn">Nouvelle hausse du SMIC</div><div class="tfd">Facultatif : valeur et date d'effet</div></div><div class="tfw"><input id="r-smicn-val" type="number" step="0.01" min="0" placeholder="—" oninput="saveReg()"><span class="tfu">€/h</span></div></div>
+      <div class="tf"><div><div class="tfn">À partir du</div><div class="tfd">Date d'effet de la hausse</div></div><div class="tfw"><input id="r-smicn-date" type="date" oninput="saveReg()" style="width:auto"></div></div>
     </div>
     <div class="slbl">Sauvegarde</div>
     <div class="card csm">
@@ -1216,7 +1218,26 @@ function telLink(t) {
   return '<a href="tel:'+c+'" style="color:var(--te);text-decoration:none;font-weight:500">'+t+'</a>';
 }
 function avColor(i) { return AVC[i%4]; }
-function getSmic() { return S.tarifs.smic || 11.88; }
+// Barème du SMIC horaire brut : [date d'effet, valeur]. Ajouter une ligne à chaque hausse.
+var SMIC_BAREME = [['2024-01-01',11.65],['2024-11-01',11.88],['2026-01-01',12.02],['2026-06-01',12.31]];
+function p2(n) { return (n<10?'0':'')+n; }
+// SMIC en vigueur le jour de la garde (règle fiscale)
+function smicAt(y,m,d) {
+  var k=y+'-'+p2(m)+'-'+p2(d), v=SMIC_BAREME[0][1];
+  for (var i=0;i<SMIC_BAREME.length;i++) { if (k>=SMIC_BAREME[i][0]) v=SMIC_BAREME[i][1]; }
+  var n=S.tarifs.smicNext, last=SMIC_BAREME[SMIC_BAREME.length-1][0];
+  if (n && n.val>0 && n.date && n.date>last && k>=n.date) v=n.val;
+  return v;
+}
+// Abattement d'UNE journée : 3 SMIC (4 si handicap/ALD) dès 8 h, prorata en dessous,
+// + 1 SMIC pour une garde de 24 h consécutives
+function abattJour(h,isH,smic) {
+  if (!(h>0)) return 0;
+  var k=isH?4:3;
+  if (h>=24) return smic*(k+1);
+  if (h>=8) return smic*k;
+  return smic*k*h/8;
+}
 
 // ==================== NAV ====================
 var NAV = '<div class="ni" data-s="home" onclick="goTo(\'home\')">'
@@ -1517,6 +1538,7 @@ function renderPresences() {
       +'</div>';
   }
   var hcomp = pd.hcomp||0;
+  html+='<div style="font-size:10px;color:var(--tx3);margin-top:10px">Garde de 24 h consécutives : saisissez 24 sur la journée concernée.</div>';
   html+='<div style="margin-top:16px;border-top:1px solid var(--bd);padding-top:14px">'
     +'<div class="slbl">Heures complémentaires</div>'
     +'<div class="drow" style="border-bottom:none">'
@@ -1561,12 +1583,9 @@ function savePresences() {
 
 function calcAbattement(child, y, m) {
   var pk=pkey(child.id,y,m), pd=S.presences[pk]||{};
-  var j=0, h=0;
-  for(var d=1;d<=dim(y,m);d++){if(pd[d]>0){h+=pd[d];j++;}}
-  if(!j)return 0;
-  var smic=getSmic(), isH=(child.hdp==='oui');
-  var avg=h/j;
-  return avg>=8 ? smic*(isH?4:3)*j : (smic*(isH?4:3)*h)/8;
+  var isH=(child.hdp==='oui'), tot=0;
+  for(var d=1;d<=dim(y,m);d++){ tot+=abattJour(pd[d],isH,smicAt(y,m,d)); }
+  return tot;
 }
 // ==================== ABATTEMENT ====================
 function changeYear(d){abY+=d;renderAbattement();}
@@ -1585,8 +1604,10 @@ function renderAbattement(){
     children.forEach(function(c){
       var t=c.tarifs||S.tarifs;
       var pk=pkey(c.id,abY,m),pd=S.presences[pk]||{};
-      for(var d=1;d<=dim(abY,m);d++){if(pd[d]>0){mH+=pd[d];mJ++;}}
-      mR+=mH*t.horaire+mJ*((t.repas||0)+(t.gouters||0)+(t.entretien||0));
+      var cH=0,cJ=0;
+      for(var d=1;d<=dim(abY,m);d++){if(pd[d]>0){cH+=pd[d];cJ++;}}
+      mH+=cH;mJ+=cJ;
+      mR+=cH*t.horaire+cJ*((t.repas||0)+(t.gouters||0)+(t.entretien||0));
       mA+=calcAbattement(c,abY,m);
     });
     mdata.push({m:m,mR:mR,mA:mA,mH:mH,mJ:mJ});
@@ -1621,7 +1642,11 @@ function fillReglages(){
   document.getElementById('r-repas').value=S.tarifs.repas;
   document.getElementById('r-gouters').value=S.tarifs.gouters;
   document.getElementById('r-entretien').value=S.tarifs.entretien;
-  document.getElementById('r-smic').value=S.tarifs.smic;
+  var n=S.tarifs.smicNext||{}, now=new Date(), L=SMIC_BAREME[SMIC_BAREME.length-1];
+  document.getElementById('r-smicn-val').value=n.val||'';
+  document.getElementById('r-smicn-date').value=n.date||'';
+  document.getElementById('r-smic-info').textContent='Automatique selon la date de garde · aujourd\'hui : '
+    +smicAt(now.getFullYear(),now.getMonth()+1,now.getDate()).toFixed(2).replace('.',',')+' €/h (barème intégré jusqu\'au '+fdate(L[0])+')';
   renderSettingsSub();
 }
 function saveReg(){
@@ -1629,7 +1654,8 @@ function saveReg(){
   S.tarifs.repas=parseFloat(document.getElementById('r-repas').value)||S.tarifs.repas;
   S.tarifs.gouters=parseFloat(document.getElementById('r-gouters').value)||S.tarifs.gouters;
   S.tarifs.entretien=parseFloat(document.getElementById('r-entretien').value)||S.tarifs.entretien;
-  S.tarifs.smic=parseFloat(document.getElementById('r-smic').value)||11.88;
+  var nv=parseFloat(document.getElementById('r-smicn-val').value)||0, nd=document.getElementById('r-smicn-date').value;
+  if(nv>0&&nd)S.tarifs.smicNext={val:nv,date:nd}; else delete S.tarifs.smicNext;
   saveS();
 }
 
